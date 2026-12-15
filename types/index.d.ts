@@ -59,6 +59,24 @@ export type ProjectConfig = {
   places?: Place[]
   /** The agents and efforts the project offers. */
   staffing?: Staffing
+  /** The other repositories on GitHub whose pull requests a task of this run may name and the merge tool merges. */
+  repositories?: Repository[]
+}
+
+/**
+ * A repository besides the run's own whose pull requests the merge tool may
+ * merge for a task that names it. The owner lists it in the committed config:
+ * no tool can add one.
+ */
+export type Repository = {
+  /** GitHub's `owner/name`. */
+  repo: string
+  /** The branch its pull requests merge into. */
+  base: string
+  /** Where its local checkout is: an absolute path. */
+  checkout?: string
+  /** How GitHub merges its pull requests; else the mod's merge method. */
+  method?: 'merge' | 'squash' | 'rebase'
 }
 
 /**
@@ -77,6 +95,8 @@ export type Place = {
   check?: ProjectConfig['check']
   /** The agents and efforts this place offers; else the project's. */
   staffing?: Staffing
+  /** The other repositories a task of a run here may name; else none. */
+  repositories?: Repository[]
 }
 
 /** The kinds of workspace a run can work in. */
@@ -162,7 +182,16 @@ export type Task = {
   /** How many tokens the worker's last model request held: its context, as the engine reported it. */
   contextTokens?: number
   branch?: string
-  /** The pull request on GitHub. */
+  /**
+   * The repository the task's pull request lives in, when it is not the run's
+   * own: GitHub's `owner/name`, one the run's `config.repositories` lists. Its
+   * base branch and checkout are that entry's; `repoBase` and `repoCheckout`,
+   * when given, must say the same.
+   */
+  repo?: string
+  repoBase?: string
+  repoCheckout?: string
+  /** The pull request on GitHub, in `repo` when the task names one. */
   pr?: number
   /** In Lore: the revision of its branch the worker handed back, which a merge is pinned to (64 hex). */
   revision?: string
@@ -320,7 +349,7 @@ export type Ledger = {
     /** The most workers that may be building at once; 3 when absent. */
     maxParallel?: number
     /** Owner consent for a reviewed main/base merge, keyed by task id. */
-    mergeApprovals?: Record<string, { pr: number; head: string; base: string }>
+    mergeApprovals?: Record<string, { pr: number; head: string; base: string; repo?: string }>
     /**
      * A worker whose context holds this many tokens is asked to hand back at its
      * next green step. Absent, no worker is asked: the mod cannot see how large
@@ -376,7 +405,13 @@ export type Ledger = {
    * since when, that merge's commit, and the failure that was already said,
    * so it is said once.
    */
-  main?: { since: string; commit?: string; failed?: string }
+  main?: {
+    since: string
+    commit?: string
+    failed?: string
+    /** The repository whose base branch is watched, when the merged task's pull request was in one of the run's listed repositories. */
+    repo?: string
+  }
 }
 
 export type Orchestrator = {

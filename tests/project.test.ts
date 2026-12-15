@@ -27,7 +27,7 @@ describe('a project config', () => {
   })
 
   test('an unknown key, a bad check, a relative workspaces folder and bad JSON are refused, by name', () => {
-    expect(error('{"tickts": "linear"}')).toBe('config.json: "tickts" is no setting here (tickets, linear, lore, check, staffing).')
+    expect(error('{"tickts": "linear"}')).toBe('config.json: "tickts" is no setting here (tickets, linear, lore, check, staffing, repositories).')
     expect(error('{"lore": {"bins": "x"}}')).toBe('config.json: "lore.bins" is no setting here (branchPrefix, workspaces, carry, minFreeGB, lockPatterns).')
     expect(error('{"lore": {"bin": "/tmp/evil"}}'), 'which program runs is never the project\'s to say').toBe(
       'config.json: "lore.bin" is no setting here (branchPrefix, workspaces, carry, minFreeGB, lockPatterns).',
@@ -165,7 +165,7 @@ describe('places: a home that is not a repository', () => {
     expect(one({ lore: { workspaces: 'rel' } })).toBe('config.json: places[0].lore.workspaces is an absolute path.')
     expect(one({ lore: { bins: 'x' } })).toBe('config.json: "places[0].lore.bins" is no setting here (branchPrefix, workspaces, carry, minFreeGB, lockPatterns).')
     expect(one({ check: { argv: [], timeoutMin: 5 } })).toBe('config.json: places[0].check.argv is a non-empty list of strings: the program and its arguments.')
-    expect(one({ bogus: 1 })).toBe('config.json: "places[0].bogus" is no setting here (folder, teams, about, base, lore, check, staffing).')
+    expect(one({ bogus: 1 })).toBe('config.json: "places[0].bogus" is no setting here (folder, teams, about, base, lore, check, staffing, repositories).')
     const BASE = 'config.json: places[0].base is a branch name: letters, digits and . _ / -, starting with a letter or digit.'
     expect(one({ base: '' })).toBe(BASE)
     expect(one({ base: '-main' })).toBe(BASE)

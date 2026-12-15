@@ -51,6 +51,7 @@ function hostOf(ledger: Ledger, recorded: Recorded, lore: (args: string[]) => { 
   const host: LandHost = {
     base: async () => 'main',
     repo: () => 'acme/widgets',
+    githubIn: async () => ({ error: 'no other repository here' }),
     github: async (path, init) => {
       requests.push(`${init?.method ?? 'GET'} ${path}`)
       if (init?.method === 'PUT') return answered({ message: 'Pull Request successfully merged' })

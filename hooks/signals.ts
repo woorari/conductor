@@ -2,6 +2,7 @@ import type { Activity, GateDecision, ModelTier, ProblemSeverity, Staffing, Task
 import { LINEAR_KEY, RUN_ID, STATUSES, TIERS } from './ledger'
 import { REVISION } from './lore'
 import { staffLabel } from './models'
+import { parseConfig, repositoryOf } from './project'
 import { LOOK_AGAIN_MIN, afterDone, dueForLook, isUnderway, lostWith, named, standing, standingText } from './problems'
 
 /**
@@ -429,6 +430,29 @@ export function ownerStaffs(raw: unknown, taskId: string, pick: { tier?: string;
 
 export const ownerSetsTier = (raw: Raw, taskId: string, tier: ModelTier): Outcome => ownerStaffs(raw, taskId, { tier })
 
+/**
+ * The repository a task names, checked against the run's own list: its
+ * fields as the task keeps them, or why the task may not name it. Only the
+ * run's `config.repositories` (the owner's, committed with the project) are
+ * ever accepted.
+ */
+function repoFields(raw: Raw, input: Record<string, unknown>): { fields: { repo?: string; repoBase?: string; repoCheckout?: string } } | { error: string } {
+  const { repo, repoBase, repoCheckout } = input
+  if (repo === undefined) {
+    return repoBase === undefined && repoCheckout === undefined ? { fields: {} } : { error: 'repoBase and repoCheckout go with repo: name the repository first.' }
+  }
+  const isText = (value: unknown): boolean => typeof value === 'string' && tidy(value) !== ''
+  if (!isText(repo) || (repoBase !== undefined && !isText(repoBase)) || (repoCheckout !== undefined && !isText(repoCheckout))) {
+    return { error: 'repo is GitHub’s owner/name, one the run’s project config lists; repoBase and repoCheckout, if given, are that entry’s base branch and checkout.' }
+  }
+  const read = parseConfig(JSON.stringify((raw.run as { config?: unknown } | undefined)?.config ?? {}))
+  const found = repositoryOf('config' in read ? read.config : undefined, { repo: tidy(repo as string), repoBase, repoCheckout })
+  if (found === undefined || 'error' in found) return { error: found?.error ?? 'repo is GitHub’s owner/name.' }
+
+  // What is kept is the list's own spelling, so that what a merge reads is the same wherever it was typed.
+  return { fields: { repo: found.repo, ...(repoBase === undefined ? {} : { repoBase: found.base }), ...(repoCheckout === undefined ? {} : { repoCheckout: found.checkout }) } }
+}
+
 /** `task_add`: the orchestrator adds a task to the run, tagged with a tier and why. */
 export function addTask(raw: Raw, caller: Caller, input: Record<string, unknown>): Outcome {
   if (caller.kind !== 'orchestrator') return refused('Only the orchestrator adds a task to the run.')
@@ -449,6 +473,8 @@ export function addTask(raw: Raw, caller: Caller, input: Record<string, unknown>
   if (files.length > FILES_PER_TASK) {
     return refused(`${files.length} files is more than one worker should take on (${FILES_PER_TASK}): slice this into smaller tasks, ordered with dependsOn.`)
   }
+  const placed = repoFields(raw, input)
+  if ('error' in placed) return refused(placed.error)
   // The problems this task is added to deal with: all of them are checked before anything is written.
   const addresses = input.addresses ?? []
   if (!Array.isArray(addresses) || addresses.some(one => typeof one !== 'string')) {
@@ -462,6 +488,7 @@ export function addTask(raw: Raw, caller: Caller, input: Record<string, unknown>
   if (input.ticket !== undefined) task.ticket = input.ticket
   if (dependsOn.length > 0) task.dependsOn = dependsOn
   if (files.length > 0) task.files = files
+  Object.assign(task, placed.fields)
   // Two open tasks expected to change the same file is the orchestrator's to know before either starts.
   const shared = raw.tasks
     .filter(one => one.status !== 'done')
@@ -593,6 +620,25 @@ export function updateTask(raw: Raw, at: string, caller: Caller, input: Record<s
     task.ticket = input.ticket
     said.push(`ticket ${input.ticket}`)
   }
+  if (input.repo !== undefined || input.repoBase !== undefined || input.repoCheckout !== undefined) {
+    if (caller.kind !== 'orchestrator') return refused('Only the orchestrator names the repository of a task’s pull request.')
+    const flight = (raw as { merge?: { task?: unknown } }).merge
+    if (task.status === 'done' || flight?.task === id) return refused(`${id} is ${task.status === 'done' ? 'done' : 'merging'}: its repository is not changed now.`)
+    if (input.repo === '') {
+      delete task.repo
+      delete task.repoBase
+      delete task.repoCheckout
+      said.push('repo cleared')
+    } else {
+      const placed = repoFields(raw, input)
+      if ('error' in placed) return refused(placed.error)
+      delete task.repo
+      delete task.repoBase
+      delete task.repoCheckout
+      Object.assign(task, placed.fields)
+      said.push(`repo ${String(task.repo)}`)
+    }
+  }
   if (input.pr !== undefined) {
     if (typeof input.pr !== 'number' || !Number.isInteger(input.pr) || input.pr < 1) {
       return refused('pr is the pull request’s number, a whole number from 1.')
@@ -629,7 +675,7 @@ export function updateTask(raw: Raw, at: string, caller: Caller, input: Record<s
     if (input.note === undefined) task.note = scopeReason
     said.push(`approved outcome: ${scopeReason}`)
   }
-  if (said.length === 0) return refused('Nothing to change: give status, tier, note, ticket, pr, branch, revision, files or dependsOn.')
+  if (said.length === 0) return refused('Nothing to change: give status, tier, note, ticket, repo, pr, branch, revision, files or dependsOn.')
 
   const base = `${id}: ${said.join(', ')}.${retiredNote}`
   const lost = isNowFailed ? lostWith(raw, id) : []

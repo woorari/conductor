@@ -413,7 +413,7 @@ export function startMerge(raw: Raw, at: string, claim: { task: string; pr: numb
  * it are watched from now, for the run's sake: a red base branch is said, and
  * holds every merge but the one that repairs it.
  */
-export function onMain(raw: Raw, at: string, commit: string, base: string, how: { isAdopted?: boolean; pr?: number; task?: string } = {}): Outcome {
+export function onMain(raw: Raw, at: string, commit: string, base: string, how: { isAdopted?: boolean; pr?: number; task?: string; repo?: string } = {}): Outcome {
   const flight = flightOf(raw)
   const id = flight === undefined ? how.task : String(flight.task)
   const task = id === undefined ? undefined : raw.tasks.find(one => one.id === id)
@@ -426,14 +426,15 @@ export function onMain(raw: Raw, at: string, commit: string, base: string, how: 
   task.mergeCommit = commit
   task.mergedAt = at
   delete raw.merge
-  raw.main = { since: at, commit }
+  // The base branch of another repository is watched there: the watch is told which.
+  raw.main = { since: at, commit, ...(how.repo === undefined ? {} : { repo: how.repo }) }
   const left = afterDone(raw, task.id)
   // A pull request merged by hand is taken over during a pause too: then nothing is to start.
   const isPaused = typeof (raw.run as Record<string, unknown> | undefined)?.pausedAt === 'string'
   const next = isPaused ? 'The run is paused: nothing starts or merges until the owner types /unpause.' : 'Go on at once: start what can start and merge the next green task.'
 
   return changed(
-    `${how.isAdopted === true ? 'Taken over' : 'Merged'}: PR ${String(pr)} (${task.id}) is on ${base} as ${short(commit)}, and the task is done. ${next} The board watches the checks on ${base} and says so if they fail.${left === '' ? '' : ` ${left}`}`,
+    `${how.isAdopted === true ? 'Taken over' : 'Merged'}: PR ${String(pr)}${how.repo === undefined ? '' : ` of ${how.repo}`} (${task.id}) is on ${base} as ${short(commit)}, and the task is done. ${next} The board watches the checks on ${base} and says so if they fail.${left === '' ? '' : ` ${left}`}`,
   )
 }
 

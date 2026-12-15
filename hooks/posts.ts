@@ -277,6 +277,8 @@ export function briefing(ledger: Ledger, task: Task, project?: { brief: string; 
   // A worker started again, or one whose context was compacted, is on a branch that was started from another task's.
   const was = task.builtOn === undefined ? undefined : ledger.tasks.find(one => one.id === task.builtOn && one.status !== 'done')
   const on = base ?? (was === undefined ? undefined : { taskId: was.id, branch: was.branch, pr: was.pr })
+  // A dependency in another repository: this branch is made from the run's base; that change is not in it.
+  const elsewhere = on?.repo === undefined ? undefined : on
   const where = on === undefined ? '' : on.branch === undefined ? `the head branch of pull request ${on.pr ?? '?'}` : `the branch \`${on.branch}\``
   const known = forTask(ledger, task)
   // The project's own rules for a worker, with the names that are this worker's alone filled in.
@@ -314,7 +316,11 @@ export function briefing(ledger: Ledger, task: Task, project?: { brief: string; 
     ...(loreLines === undefined ? ['- Say where you stand with mcp__conductor__task_update: a note of what you are doing; review with pr and branch when your pull request is open; blocked or failed when you cannot go on. You cannot mark your task done: the orchestrator judges your hand-back.'] : [loreLines[0]!]),
     '- A problem you find: mcp__conductor__problem_report. A fact another worker may need: mcp__conductor__board_post, kind finding, with the files it concerns. A decision you need: board_post, kind question; go on with what does not depend on the answer, or set your task blocked and stop. mcp__conductor__board_read shows what the board holds for you.',
     ...(loreLines === undefined ? ['- You never merge and never push to the base branch. When your pull request is open, set your task to review and hand back: merging is the orchestrator\'s, through the board.'] : loreLines.slice(1)),
-    ...(on === undefined
+    ...(elsewhere !== undefined
+      ? [
+          `- ${elsewhere.taskId}'s change is in another repository, \`${elsewhere.repo}\`${elsewhere.checkout === undefined ? '' : ` (checkout ${elsewhere.checkout})`}, ${elsewhere.branch === undefined ? `on the head branch of its pull request ${elsewhere.pr ?? '?'}` : `on the branch \`${elsewhere.branch}\``}: it is reviewed and has green checks but is not merged yet. Your own branch is made from the run's base, not from that one, and it does not hold that change. Fetch that branch in that repository when you need to read or build against it; do not fetch it from this repository.`,
+        ]
+      : on === undefined
       ? []
       : task.startedAt === undefined && own !== undefined
         ? [`- Your branch was started from ${where} (${on.taskId}'s change, judged green but not merged yet), not from the run branch, because your task needs it. Keep it so.`]

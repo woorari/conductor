@@ -3,25 +3,28 @@
  * and what a Lore project needs before a run can start. Pure.
  */
 
-import type { Place, ProjectConfig, RunWorkspace } from '../types'
+import type { Place, ProjectConfig, Repository, RunWorkspace } from '../types'
 import { TIERS } from './ledger'
 import { ignoreRules, isIgnored } from './lore'
 
-export type { Place, ProjectConfig }
+export type { Place, ProjectConfig, Repository }
 
 export const CONFIG_PATH = '.claude/conductor/config.json'
 
 /** What a Lore run uses where the project says nothing. */
 export const LORE_DEFAULTS = { branchPrefix: 'conductor/', minFreeGB: 20, carry: [] as string[] }
 
-const TOP = ['tickets', 'linear', 'lore', 'check', 'staffing'] as const
+const TOP = ['tickets', 'linear', 'lore', 'check', 'staffing', 'repositories'] as const
 const LINEAR = ['team'] as const
 // Which program runs is never a project's to say: a repository could name any program. That is the mod's
 // Lore program option, or LORE_BIN, both the person's own.
 const LORE = ['branchPrefix', 'workspaces', 'carry', 'minFreeGB', 'lockPatterns'] as const
 const CHECK = ['argv', 'timeoutMin'] as const
 const STAFFING = ['efforts', 'agents'] as const
-const PLACE = ['folder', 'teams', 'about', 'base', 'lore', 'check', 'staffing'] as const
+const PLACE = ['folder', 'teams', 'about', 'base', 'lore', 'check', 'staffing', 'repositories'] as const
+const REPOSITORY = ['repo', 'base', 'checkout', 'method'] as const
+const SLUG = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/
+const METHODS = ['merge', 'squash', 'rebase']
 const TEAM_KEY = /^[A-Z][A-Z0-9]{0,9}$/
 const EFFORT = /^[a-z][a-z0-9-]{0,23}$/
 const AGENT_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
@@ -67,6 +70,7 @@ export function parseConfig(text: string | undefined): { config: ProjectConfig }
     if (top.lore !== undefined) checkLore(top.lore, 'lore')
     if (top.check !== undefined) checkCheck(top.check, 'check')
     if (top.staffing !== undefined) checkStaffing(top.staffing, 'staffing')
+    if (top.repositories !== undefined) checkRepositories(top.repositories, 'repositories')
     if (top.places !== undefined) checkPlaces(top.places)
 
     return { config: json as ProjectConfig }
@@ -135,6 +139,59 @@ function checkStaffing(value: unknown, where: string): void {
   }
 }
 
+/**
+ * The other repositories a run's tasks may name: the owner's list, committed
+ * with the project, which no tool of a run can add to. Each is GitHub's
+ * `owner/name`, the branch its pull requests merge into, and optionally its
+ * local checkout and merge method.
+ */
+function checkRepositories(value: unknown, where: string): void {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 32) throw new Wrong(`config.json: ${where} is a list of one to 32 repositories: { "repo": "owner/name", "base": "main" }.`)
+  const seen: string[] = []
+  value.forEach((one, at) => {
+    const here = `${where}[${at}]`
+    const entry = keysOf(one, here, REPOSITORY)
+    if (typeof entry.repo !== 'string' || !SLUG.test(entry.repo) || /\/\.{1,2}$/.test(entry.repo)) throw new Wrong(`config.json: ${here}.repo is GitHub's owner/name, like acme/widgets.`)
+    if (typeof entry.base !== 'string' || !BRANCH.test(entry.base) || entry.base.includes('..')) {
+      throw new Wrong(`config.json: ${here}.base is the branch its pull requests merge into: letters, digits and . _ / -, starting with a letter or digit.`)
+    }
+    if (entry.checkout !== undefined && (typeof entry.checkout !== 'string' || !entry.checkout.startsWith('/') || /[\u0000-\u001f]/.test(entry.checkout) || entry.checkout.split('/').includes('..'))) {
+      throw new Wrong(`config.json: ${here}.checkout is an absolute path.`)
+    }
+    if (entry.method !== undefined && (typeof entry.method !== 'string' || !METHODS.includes(entry.method))) throw new Wrong(`config.json: ${here}.method is ${METHODS.join(', ')}.`)
+    const name = entry.repo.toLowerCase()
+    if (seen.includes(name)) throw new Wrong(`config.json: ${where} names ${entry.repo} twice.`)
+    seen.push(name)
+  })
+}
+
+/** What a task says of its repository: the three fields a task keeps. */
+export type RepoClaim = { repo?: unknown; repoBase?: unknown; repoCheckout?: unknown }
+
+/**
+ * The repository a task's pull request lives in, as the run's own list has it
+ * (`config.repositories`, the owner's, committed with the project): undefined
+ * for a task that names none, which is in the run's repository; else the
+ * entry, or why the task may not name it. A base or checkout the task also
+ * says must be the entry's own: the list decides, the task only points at it.
+ * Read again wherever it is used, since a ledger may be edited by hand.
+ */
+export function repositoryOf(config: ProjectConfig | undefined, claim: RepoClaim): Repository | { error: string } | undefined {
+  if (claim.repo === undefined) return undefined
+  if (typeof claim.repo !== 'string') return { error: 'repo is GitHub\'s owner/name.' }
+  const listed = config?.repositories ?? []
+  const entry = listed.find(one => one.repo.toLowerCase() === (claim.repo as string).toLowerCase())
+  if (entry === undefined) {
+    const names = listed.map(one => one.repo)
+
+    return { error: `${claim.repo} is not a repository this run may use: ${names.length === 0 ? 'its project config lists none' : `its project config lists ${names.join(', ')}`}. The owner lists them in .claude/conductor/config.json (repositories) before a run starts; no tool adds one.` }
+  }
+  if (claim.repoBase !== undefined && claim.repoBase !== entry.base) return { error: `${entry.repo}'s base branch is ${entry.base} in the project config, not ${String(claim.repoBase)}.` }
+  if (claim.repoCheckout !== undefined && claim.repoCheckout !== entry.checkout) return { error: `${entry.repo}'s checkout is ${entry.checkout ?? 'not named'} in the project config, not ${String(claim.repoCheckout)}.` }
+
+  return entry
+}
+
 /** A place's folder as its segments, a trailing slash dropped: undefined for one that is not a plain path inside the home. */
 function segmentsOf(folder: unknown): string[] | undefined {
   if (typeof folder !== 'string') return undefined
@@ -175,6 +232,7 @@ function checkPlaces(value: unknown): void {
     if (place.lore !== undefined) checkLore(place.lore, `${where}.lore`)
     if (place.check !== undefined) checkCheck(place.check, `${where}.check`)
     if (place.staffing !== undefined) checkStaffing(place.staffing, `${where}.staffing`)
+    if (place.repositories !== undefined) checkRepositories(place.repositories, `${where}.repositories`)
   })
 }
 
@@ -191,7 +249,7 @@ export function homeConfigProblem(config: ProjectConfig, kind: 'repository' | 'f
   if (config.places === undefined) {
     return 'config.json: this home is not a repository, so it lists its places, for example {"places": [{"folder": "studio", "teams": ["ABC"], "about": "what belongs there"}]}.'
   }
-  for (const key of ['lore', 'check', 'linear', 'staffing'] as const) {
+  for (const key of ['lore', 'check', 'linear', 'staffing', 'repositories'] as const) {
     if (config[key] !== undefined) return `config.json: in a home that is not a repository, ${key} belongs in a place: move it into the place it is for.`
   }
   if (config.tickets === 'github') return 'config.json: in a home that is not a repository, tickets are Linear: remove "tickets": "github".'
@@ -207,6 +265,7 @@ export function placeConfig(place: Place, team: string): ProjectConfig {
     ...(place.lore === undefined ? {} : { lore: place.lore }),
     ...(place.check === undefined ? {} : { check: place.check }),
     ...(place.staffing === undefined ? {} : { staffing: place.staffing }),
+    ...(place.repositories === undefined ? {} : { repositories: place.repositories }),
   }
 }
 

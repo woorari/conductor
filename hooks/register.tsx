@@ -41,7 +41,7 @@ import { LONG_MS, LORE_LONG_MS, approveStep, landTask, prepareWorkspace as prepa
 import type { LoreHost, Making } from './lore-steps'
 import { findHome, trustedRootsOf } from './home'
 import type { Home, Io } from './home'
-import { CONFIG_PATH, LORE_DEFAULTS, PLACEHOLDER_SNIPPET, hasPlaceholder, homeConfigProblem, parseConfig, runsIgnored } from './project'
+import { CONFIG_PATH, LORE_DEFAULTS, PLACEHOLDER_SNIPPET, hasPlaceholder, homeConfigProblem, parseConfig, repositoryOf, runsIgnored } from './project'
 import { isInside, runBranchOf, runWorkspaceOf, taskBranchOf, workspaceOf, workspacesOf } from './workspace'
 import type { RepositoryInfo } from './lore'
 import { pauseRun, unpauseRun } from './pause'
@@ -1402,7 +1402,7 @@ async function claim(
   const written = await mutate<{ decided: Route; before?: RawTask }>($, path, raw => {
     const decided = route(parseLedger(JSON.stringify(raw)).ledger ?? first, spawn)
     if (decided.kind !== 'worker') return { value: { decided }, isChanged: false }
-    const before = reserved(raw, at, { taskId: decided.taskId, name, slot: decided.slot, builtOn: decided.base?.taskId })
+    const before = reserved(raw, at, { taskId: decided.taskId, name, slot: decided.slot, builtOn: decided.base?.repo === undefined ? decided.base?.taskId : undefined })
 
     return { value: { decided, before }, isChanged: before !== undefined }
   })
@@ -1705,7 +1705,16 @@ async function watchMain($: EngineInterface): Promise<void> {
     if (!(await isAtForge($))) return
     const now = await $.clock.now()
     const at = iso(now)
-    const look = await lookAtBase(surveyHost($))
+    // After a merge in one of the run's listed repositories the checks are those of that repository's base branch.
+    let host = surveyHost($)
+    let where = base
+    if (ledger.main.repo !== undefined) {
+      const target = repositoryOf(projectOf(ledger), { repo: ledger.main.repo })
+      if (target === undefined || 'error' in target) return
+      where = `${target.base} of ${target.repo}`
+      host = { github: (route, init) => githubIn($, target.repo, route, init), base: async () => target.base, repo: () => target.repo }
+    }
+    const look = await lookAtBase(host)
     if ('error' in look) return
     if (look.verdict.verdict === 'running') {
       if (now - Date.parse(ledger.main.since) > MAIN_WATCH_MIN * 60_000) await mutate($, path, raw => ({ value: delete raw.main, isChanged: true }))
@@ -1714,7 +1723,7 @@ async function watchMain($: EngineInterface): Promise<void> {
     }
     if (look.verdict.verdict === 'failed') {
       // A newer push may have cancelled the checks of the commit before it: only a head that stood still counts.
-      const again = await lookAtBase(surveyHost($))
+      const again = await lookAtBase(host)
       const line = `${short(look.head)}: ${look.verdict.failed.join(', ')}`
       if ('error' in again || again.head !== look.head || ledger.main.failed === line) return
       await settle(settleHost($), path, raw => {
@@ -1722,10 +1731,10 @@ async function watchMain($: EngineInterface): Promise<void> {
         if (main === undefined) return { isChanged: false, isError: true, text: '' }
         main.failed = line
         const recorded = reportProblem(raw, at, { kind: 'orchestrator' }, {
-          text: `The checks on ${base} failed for ${line}. Nothing merges onto a red ${base} but its repair.`,
+          text: `The checks on ${where} failed for ${line}. Nothing merges onto a red ${where} but its repair.`,
           severity: 'blocker',
         })
-        const text = `Run board: the checks on ${base} failed for ${line}. ${recorded.isError ? '' : recorded.text}`.trimEnd()
+        const text = `Run board: the checks on ${where} failed for ${line}. ${recorded.isError ? '' : recorded.text}`.trimEnd()
 
         return { isChanged: true, isError: false, text, wake: text, asks: `main ${line}` }
       })
@@ -1871,6 +1880,18 @@ type Json = { status: number; json: unknown; text: string; error?: undefined } |
 async function github($: EngineInterface, path: string, init?: { method?: string; body?: string }): Promise<Json> {
   const repo = repoHere()
   if (repo === undefined) return { error: 'this repository is not on GitHub' }
+
+  return requestAt($, repo, path, init)
+}
+
+/** A request about `owner/name` on GitHub, with the same token: a repository the run's config lists. Never throws. */
+async function githubIn($: EngineInterface, repo: string, path: string, init?: { method?: string; body?: string }): Promise<Json> {
+  if (!/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+$/.test(repo) || /\/\.{1,2}$/.test(repo)) return { error: `${repo} is no GitHub repository name` }
+
+  return requestAt($, repo, path, init)
+}
+
+async function requestAt($: EngineInterface, repo: string, path: string, init?: { method?: string; body?: string }): Promise<Json> {
   const headers = await githubHeaders($)
   if (headers === undefined) return { error: NO_TOKEN }
   const answered = await ask($, `${API}/repos/${repo}${path}`, { ...init, headers })
@@ -2120,6 +2141,7 @@ function landHost($: EngineInterface): LandHost {
     issueDone: path => issueDone($, path),
     moveIssue: (path, key) => moveIssue($, path, key, 'completed'),
     method: () => config.method,
+    githubIn: (repo, path, init) => githubIn($, repo, path, init),
     hereRoot: async () => (await backendOf($))?.root ?? null,
     copiedIn: (backendRoot, folder, untracked) => copiedIn($, backendRoot, folder, untracked),
     startCheck: (path, ledger, target) => startCheck(checkHost($), path, ledger, target),
@@ -2531,7 +2553,7 @@ async function settleStuckLore($: EngineInterface, path: string, ledger: Ledger)
 }
 
 async function watchClaim($: EngineInterface): Promise<void> {
-  const base = await runBase($)
+  const runsBase = await runBase($)
   if (isWatching) return
   isWatching = true
   try {
@@ -2545,14 +2567,18 @@ async function watchClaim($: EngineInterface): Promise<void> {
     if (!(await isAtForge($))) return
     const now = await $.clock.now()
     if (now - Date.parse(flight.startedAt) < CLAIM_GRACE_MIN * 60_000) return
-    const pulled = await github($, `/pulls/${flight.pr}`)
+    // A claim on a task of one of the run's listed repositories is asked there, and its base is that repository's.
+    const target = repositoryOf(projectOf(watched), watched.tasks.find(one => one.id === flight.task) ?? {})
+    if (target !== undefined && 'error' in target) return
+    const base = target?.base ?? runsBase
+    const pulled = target === undefined ? await github($, `/pulls/${flight.pr}`) : await githubIn($, target.repo, `/pulls/${flight.pr}`)
     const pull = pulled.error !== undefined || pulled.status !== 200 ? undefined : pullOf(pulled.json)
     if (pull === undefined) return
     const at = iso(now)
     if (pull.isMerged) {
       // Nobody heard the merge tool's answer: the orchestrator is told now, and woken if it is idle.
       await settle(settleHost($), path, raw => {
-        const done = onMain(raw, at, pull.commit ?? flight.head, base)
+        const done = onMain(raw, at, pull.commit ?? flight.head, base, { repo: target?.repo })
 
         return done.isError ? done : { ...done, wake: `Run board: PR ${flight.pr} (${flight.task}) is merged as ${short(pull.commit ?? flight.head)}, and the task is done.`, asks: `merge ${flight.task}` }
       })
@@ -2818,6 +2844,9 @@ async function switchOn($: EngineInterface): Promise<void> {
         effort: { type: 'string', description: 'How hard the model works on it, from the efforts this run offers for the tier' },
         note: { type: 'string', description: 'One line: what it is doing now, or why it is blocked. An empty string clears it.' },
         ticket: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: TICKET_PATTERN }], description: 'The issue it belongs to, a GitHub number or a Linear key like ABC-12; the orchestrator\'s to set.' },
+        repo: { type: 'string', description: 'Orchestrator only: GitHub owner/name of the repository this task\'s pull request is in, when it is not the run\'s own. Only a repository the project\'s config lists (repositories) is accepted; its base branch and merge method are that entry\'s. An empty string clears it.' },
+        repoBase: { type: 'string', description: 'The base branch of that repository, as the config lists it; left out, the list\'s own.' },
+        repoCheckout: { type: 'string', description: 'The local checkout of that repository, as the config lists it; left out, the list\'s own.' },
         pr: { type: 'integer', minimum: 1, description: 'The pull request\'s number.' },
         branch: { type: 'string' },
         revision: { type: 'string', pattern: '^[0-9a-f]{64}$', description: 'In Lore: the revision its branch was pushed at, which the merge is pinned to.' },
@@ -2844,6 +2873,9 @@ async function switchOn($: EngineInterface): Promise<void> {
         agent: { type: 'string', description: 'The agent that does the task, from those this run offers' },
         effort: { type: 'string', description: 'How hard the model works on it, from the efforts this run offers for the tier' },
         ticket: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: TICKET_PATTERN }], description: 'The issue it belongs to: a GitHub number or a Linear key like ABC-12.' },
+        repo: { type: 'string', description: 'Orchestrator only: GitHub owner/name of the repository this task\'s pull request is in, when it is not the run\'s own. Only a repository the project\'s config lists (repositories) is accepted; its base branch and merge method are that entry\'s.' },
+        repoBase: { type: 'string', description: 'The base branch of that repository, as the config lists it; left out, the list\'s own.' },
+        repoCheckout: { type: 'string', description: 'The local checkout of that repository, as the config lists it; left out, the list\'s own.' },
         dependsOn: { type: 'array', items: { type: 'string' }, description: 'Ids of tasks that must be done first.' },
         files: { type: 'array', items: { type: 'string' }, description: 'The files or folders the task is expected to change, relative to the repository. Findings on them reach its worker, and a second task on the same file is flagged.' },
         addresses: { type: 'array', items: { type: 'string' }, description: 'The ids of open problems this task is to deal with, e.g. ["P3"]: each then has this task, and is resolved once it is done and the fix holds.' },
@@ -3204,7 +3236,7 @@ export const register: Register = (on, options) => {
             base: workspacesBase,
             path: workspace,
             branch: taskBranchOf(runLore.branch, taskId),
-            from: decided.base?.branch ?? runLore.branch,
+            from: (decided.base?.repo === undefined ? decided.base?.branch : undefined) ?? runLore.branch,
             carry: project?.lore?.carry ?? LORE_DEFAULTS.carry,
             minFreeGB: project?.lore?.minFreeGB ?? LORE_DEFAULTS.minFreeGB,
             runId: read.ledger.run.id,
@@ -3231,7 +3263,7 @@ export const register: Register = (on, options) => {
         base: workspacesOf(here.root, undefined),
         path: workspace,
         branch: `${LORE_DEFAULTS.branchPrefix}${read.ledger.run.id}/${taskId}`,
-        start: decided.base?.branch ?? runBaseBranch,
+        start: (decided.base?.repo === undefined ? decided.base?.branch : undefined) ?? runBaseBranch,
       })
       if (made.error !== undefined) {
         await release()
@@ -3506,7 +3538,7 @@ export const register: Register = (on, options) => {
       const ledger = parseLedger(JSON.stringify(raw)).ledger
       const next = ledger === undefined ? [] : unlocked(ledger, input.task)
       if (next.length === 0) return outcome
-      const names = next.map(one => (one.base === undefined ? one.id : `${one.id} (built on ${one.base.taskId}'s branch)`)).join(', ')
+      const names = next.map(one => (one.base === undefined ? one.id : (one.base.repo === undefined ? `${one.id} (built on ${one.base.taskId}'s branch)` : `${one.id} (needs ${one.base.taskId}'s branch in ${one.base.repo}; starts from the run's base)`))).join(', ')
       if (ledger?.run.pausedAt !== undefined) return { ...outcome, text: `${outcome.text} The run is paused: once the owner types /unpause, these can start before this one is merged: ${names}.` }
 
       return { ...outcome, text: `${outcome.text} Can start now, before this one is merged: ${names}. Merge ${input.task} all the same as soon as nothing else is merging.` }

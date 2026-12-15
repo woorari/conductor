@@ -175,7 +175,7 @@ function sorted(value: unknown): string {
 
 /**
  * What a plan approval covers, as text: the run's id, title and base, and each
- * task's id, title, tier, agent, effort, dependencies and files, tasks by id,
+ * task's id, title, tier, agent, effort, repository, dependencies and files, tasks by id,
  * dependencies and files sorted. Status, notes, workers, revisions and
  * problems are not part of it. The caller hashes it (sha256, hex): this stays
  * pure. The base is the one given, else the run branch's, else the run
@@ -194,6 +194,8 @@ export function canonicalPlan(ledger: Ledger, base?: string): string {
         tier: one.tier,
         agent: one.agent,
         effort: one.effort,
+        // Where its pull request lives, when not in the run's own repository: the owner approves that too.
+        repo: one.repo,
         dependsOn: [...(one.dependsOn ?? [])].sort(by),
         files: [...(one.files ?? [])].sort(by),
       })),

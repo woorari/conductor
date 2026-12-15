@@ -160,7 +160,8 @@ function mergeApprovals(value: unknown): Ledger['run']['mergeApprovals'] {
     if (!/^[a-f0-9]{40}$/.test(head)) refuse('merge approval.head', 'a full Git head SHA', head)
     const pr = approval.pr
     if (typeof pr !== 'number' || !Number.isInteger(pr) || pr < 1) refuse('merge approval.pr', 'a PR number', pr)
-    result[id] = { pr: pr as number, head, base: text(approval, 'base', 'merge approval') }
+    const repo = optionalText(approval, 'repo', 'merge approval')
+    result[id] = { pr: pr as number, head, base: text(approval, 'base', 'merge approval'), ...(repo === undefined ? {} : { repo }) }
   }
   return result
 }
@@ -399,6 +400,9 @@ function task(value: unknown, where: string): Task {
     retired: texts(from.retired, `${where}.retired`),
     contextTokens: optionalCount(from, 'contextTokens', where),
     branch: optionalText(from, 'branch', where),
+    repo: optionalText(from, 'repo', where),
+    repoBase: optionalText(from, 'repoBase', where),
+    repoCheckout: optionalText(from, 'repoCheckout', where),
     pr: optionalNumber(from, 'pr', where),
     revision: optionalRevision(from, 'revision', where),
     workspace: optionalText(from, 'workspace', where),
@@ -417,7 +421,7 @@ function mainRun(value: unknown): Ledger['main'] {
   const since = optionalTime(from, 'since', 'main')
   if (since === undefined) refuse('main.since', 'an ISO 8601 time', from.since)
 
-  return { since, commit: optionalText(from, 'commit', 'main'), failed: optionalText(from, 'failed', 'main') }
+  return { since, commit: optionalText(from, 'commit', 'main'), failed: optionalText(from, 'failed', 'main'), repo: optionalText(from, 'repo', 'main') }
 }
 
 function merge(value: unknown): Merge | undefined {
