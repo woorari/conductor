@@ -34,8 +34,11 @@ export type Route =
   | { kind: 'child'; taskId: string; model: ModelTier }
   | { kind: 'deny'; text: string }
 
-/** A task another one is built on before it is merged: where its change is to be found. */
-export type Base = { taskId: string; branch?: string; pr?: number }
+/**
+ * A task another one is built on before it is merged: where its change is to be found.
+ * With a `repo` the branch is in that other repository, not the run's own: the worker starts from the run's base.
+ */
+export type Base = { taskId: string; branch?: string; pr?: number; repo?: string; checkout?: string }
 
 /**
  * What still keeps a task from starting, as far as the tasks it waits for go.
@@ -58,7 +61,7 @@ export function readiness(ledger: Ledger, task: Task): { waitsFor: string[]; isF
   if (branches.length > 1) return { waitsFor: branches.map(one => one.id), isForBranches: true }
   const base = branches[0]
 
-  return { waitsFor: [], ...(base === undefined ? {} : { base: { taskId: base.id, branch: base.branch, pr: base.pr } }) }
+  return { waitsFor: [], ...(base === undefined ? {} : { base: { taskId: base.id, branch: base.branch, pr: base.pr, ...(base.repo === undefined ? {} : { repo: base.repo }), ...(base.repoCheckout === undefined ? {} : { checkout: base.repoCheckout }) } }) }
 }
 
 /** The queued tasks that wait for `taskId` and could start now, each with the task it would be built on. */

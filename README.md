@@ -182,6 +182,8 @@ The merge call is pinned to the head whose checks were read (`sha`), so GitHub r
 
 In a bound session, a merge by hand is refused: `gh pr merge`, a call to GitHub's merge endpoint, or a `git push` to the base branch. Workers never merge.
 
+**A task in another repository.** A task's pull request is in the run's own repository unless the task names another with `repo` (`task_add` or `task_update`, orchestrator only). The owner lists the repositories a run may use in the committed `.claude/conductor/config.json`, under `repositories`: `[{ "repo": "owner/name", "base": "main", "checkout": "/abs/path", "method": "squash" }]` (`checkout` and `method` are optional). A run keeps the list it started with, and no tool adds to it: a `repo` that is not listed is refused. For such a task `merge_check` and `merge` look up the pull request, its checks and the base branch's checks in that repository, merge into that entry's base with its method, pinned to the head as above, and watch that base afterwards. Plan approval does not cover it: the owner approves the head with `/approve-merge <task> <sha>`. A task that waits for a green task in another repository starts from the run's base, not from that branch, and its worker is told where the branch is.
+
 **Elsewhere.** In a repository whose `origin` is not on github.com, the board, the plan, the router, messaging, pause and auto-compaction all work, but the mod asks GitHub nothing. There, a pull request is merged by that repository's own path, and you close its task with `/merged <task>`.
 
 ### Pause

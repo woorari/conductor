@@ -15,7 +15,7 @@ import { loreRunOf } from './approvals'
 import type { CheckJob } from './checks'
 import { planDeliversMain, mergeApproved } from './delivery'
 import { flights, settle, survey } from './github-merge'
-import type { FlightHost, SettleHost, SurveyHost } from './github-merge'
+import type { FlightHost, GithubAnswer, SettleHost, SurveyHost } from './github-merge'
 import { LINEAR_KEY, parseLedger } from './ledger'
 import { branchInfoOf, notInLore, statusOf } from './lore'
 import { approvedMain, baseBroughtIn, letGo, onBase, readyForBase, rev7, startLoreMerge, syncEnded } from './lore-merge'
@@ -23,8 +23,8 @@ import { LORE_CLAIM_STALE_MIN } from './lore-claims'
 import { LONG_MS, bringBase, landBase } from './lore-steps'
 import type { LoreHost } from './lore-steps'
 import { abandoned, closes, closingLine, messageOf, obstacles, onMain, precheck, pullOf, short, startMerge } from './merge'
-import { parseConfig } from './project'
-import type { ProjectConfig } from './project'
+import { parseConfig, repositoryOf } from './project'
+import type { ProjectConfig, Repository } from './project'
 import { refused, reportProblem } from './signals'
 import type { Caller } from './signals'
 import { isInside, runWorkspaceOf, taskBranchOf, workspaceOf, workspacesOf } from './workspace'
@@ -95,6 +95,8 @@ export interface LandHost extends SurveyHost, FlightHost, SettleHost {
   moveIssue(path: string, key: string): Promise<void>
   /** The merge method the mod is set to: merge, squash or rebase. */
   method(): string
+  /** A request about another repository on GitHub, `owner/name`, with the same token; `path` starts at that repository. Never throws. */
+  githubIn(repo: string, path: string, init?: { method?: string; body?: string }): Promise<GithubAnswer>
   /** The root of the repository or Lore workspace the session is in, if any. */
   hereRoot(): Promise<string | null>
   /** The untracked entries of a task's workspace that came with the copy. */
@@ -114,6 +116,15 @@ export function projectOf(ledger: Ledger): ProjectConfig | undefined {
   const read = parseConfig(JSON.stringify(ledger.run.config ?? {}))
 
   return 'config' in read ? read.config : undefined
+}
+
+/**
+ * The host for a merge in one of the run's listed repositories: what GitHub is asked, the base branch it merges
+ * into and the merge method are that repository's, everything else (the board, the ledger folder, the clock) the
+ * run's own.
+ */
+export function inRepository(host: LandHost, target: Repository): LandHost {
+  return { ...host, github: (path, init) => host.githubIn(target.repo, path, init), base: async () => target.base, repo: () => target.repo, method: () => target.method ?? host.method() }
 }
 
 /** Whether a folder is one of this run's own workspaces, safe to remove: inside its workspaces folder, apart from the owner's workspace. */
@@ -272,8 +283,9 @@ export async function bringBaseIn(host: LandHost, job: SyncJob): Promise<Said> {
  * ledger of the bound run, and the host is in a repository on GitHub: both
  * are the caller's to have settled.
  */
-export async function mergeRun(host: LandHost, path: string, call: MergeCall, isCheckOnly: boolean): Promise<MergeOutcome> {
-  const base = await host.base()
+export async function mergeRun(runHost: LandHost, path: string, call: MergeCall, isCheckOnly: boolean): Promise<MergeOutcome> {
+  let host = runHost
+  let base = await host.base()
   const say = (text: string) => ({ result: text, text })
   const fail = (reason: string) => {
     const text = `${NOT_DONE} ${reason}`
@@ -292,6 +304,16 @@ export async function mergeRun(host: LandHost, path: string, call: MergeCall, is
   const now = await host.now()
   const asked = precheck(ledger, host.caller(call.agentId), call, await flights(host, ledger.run.id, now), isCheckOnly)
   if ('error' in asked) return fail(asked.error)
+  // A task that names a repository is merged there: its pull request, its checks and its base branch are that repository's.
+  const target = repositoryOf(projectOf(ledger), asked.task)
+  if (target !== undefined && 'error' in target) return fail(`${asked.task.id}: ${target.error}`)
+  if (target !== undefined) {
+    host = inRepository(runHost, target)
+    base = target.base
+  }
+  const repo = target?.repo
+  // The pull request as a message names it: its number, and its repository when that is not the run's own.
+  const pr = repo === undefined ? `PR ${asked.pr}` : `PR ${asked.pr} of ${repo}`
   const surveyed = await survey(host, asked.pr)
   if (surveyed.error !== undefined) {
     return fail(`GitHub did not say what a merge needs to know (${surveyed.error}). Nothing was merged. A request that failed is no verdict: try again.`)
@@ -303,8 +325,8 @@ export async function mergeRun(host: LandHost, path: string, call: MergeCall, is
   // Merged outside the board: nothing to merge, and the task is done.
   if (pull.isMerged) {
     const where = pull.commit === undefined ? '' : ` as ${short(pull.commit)}`
-    if (isCheckOnly) return say(`PR ${asked.pr} is merged already${where}, outside the board. ${TOOL_MERGE} takes it over and marks ${id} done.`)
-    const adopted = await settle(host, path, raw => onMain(raw, iso(now), pull.commit ?? pull.head, base, { isAdopted: true, task: id, pr: asked.pr }))
+    if (isCheckOnly) return say(`${pr} is merged already${where}, outside the board. ${TOOL_MERGE} takes it over and marks ${id} done.`)
+    const adopted = await settle(host, path, raw => onMain(raw, iso(now), pull.commit ?? pull.head, base, { isAdopted: true, task: id, pr: asked.pr, repo }))
     await host.retireWorktree(ledger, id)
     if (adopted !== undefined) await host.issueDone(path)
 
@@ -316,14 +338,14 @@ export async function mergeRun(host: LandHost, path: string, call: MergeCall, is
     if (blocks.length > 0) return say(`${id} cannot merge yet:\n${blocks.map(one => `- ${one}`).join('\n')}`)
 
     return say(
-      `${id} may merge now. PR ${asked.pr} is open and mergeable into ${base}, its checks are green on ${short(pull.head)} (${facts.checks.line}), the checks on ${base} are ${facts.main.verdict} for ${short(facts.baseHead)}, and ${closingLine(closes(`${pull.title}\n${pull.body}`))}. GitHub would merge it with its ${host.method()} method. Before you call ${TOOL_MERGE}: tell the other sessions that may merge (ListAgents shows them) and name them in told.`,
+      `${id} may merge now. ${pr} is open and mergeable into ${base}, its checks are green on ${short(pull.head)} (${facts.checks.line}), the checks on ${base} are ${facts.main.verdict} for ${short(facts.baseHead)}, and ${closingLine(closes(`${pull.title}\n${pull.body}`))}. GitHub would merge it with its ${host.method()} method. Before you call ${TOOL_MERGE}: tell the other sessions that may merge (ListAgents shows them) and name them in told.`,
     )
   }
   if (blocks.length > 0) return fail(`Nothing was merged. ${id} cannot merge now:\n${blocks.map(one => `- ${one}`).join('\n')}`)
 
   const claimed = await host.mutate(path, raw => {
     const current = parseLedger(JSON.stringify(raw)).ledger
-    if (current === undefined || !mergeApproved(current, id, pull.head, base)) return { value: { isChanged: false, isError: true, text: `Main/base merge needs owner approval: /approve-merge ${id} ${pull.head}.` }, isChanged: false }
+    if (current === undefined || !mergeApproved(current, id, pull.head, base, repo)) return { value: { isChanged: false, isError: true, text: `Main/base merge needs owner approval: /approve-merge ${id} ${pull.head}.` }, isChanged: false }
     const outcome = startMerge(raw, iso(now), { task: id, pr: asked.pr, head: pull.head, told: asked.told, closes: asked.closes })
 
     return { value: outcome, isChanged: outcome.isChanged }
@@ -342,11 +364,11 @@ export async function mergeRun(host: LandHost, path: string, call: MergeCall, is
   const settled = after.error !== undefined || after.status !== 200 ? undefined : pullOf(after.json)
   if (settled?.isMerged === true) {
     const commit = settled.commit ?? pull.head
-    const done = await settle(host, path, raw => onMain(raw, now2, commit, base))
+    const done = await settle(host, path, raw => onMain(raw, now2, commit, base, { repo }))
     await host.retireWorktree(ledger, id)
     if (done !== undefined) await host.issueDone(path)
 
-    return say(done?.text ?? `Merged: PR ${asked.pr} (${id}) is on ${base} as ${short(commit)}, but the board could not be written. Set it right with ${TOOL_MERGE} for ${id} again: it is taken over.`)
+    return say(done?.text ?? `Merged: ${pr} (${id}) is on ${base} as ${short(commit)}, but the board could not be written. Set it right with ${TOOL_MERGE} for ${id} again: it is taken over.`)
   }
   if (settled !== undefined) {
     await host.mutate(path, raw => {
@@ -356,8 +378,8 @@ export async function mergeRun(host: LandHost, path: string, call: MergeCall, is
     })
     await host.redraw()
 
-    return fail(`Nothing was merged: GitHub did not merge PR ${asked.pr} (${answer}). The claim is let go and ${id} stands where it stood. If its head moved, have it graded again.`)
+    return fail(`Nothing was merged: GitHub did not merge ${pr} (${answer}). The claim is let go and ${id} stands where it stood. If its head moved, have it graded again.`)
   }
 
-  return say(`Not known yet. The merge call for PR ${asked.pr} went out (${answer}), but GitHub could not be asked afterwards whether it merged. The board keeps ${id} as merging, looks again within a few minutes and settles it either way. Merge nothing meanwhile.`)
+  return say(`Not known yet. The merge call for ${pr} went out (${answer}), but GitHub could not be asked afterwards whether it merged. The board keeps ${id} as merging, looks again within a few minutes and settles it either way. Merge nothing meanwhile.`)
 }

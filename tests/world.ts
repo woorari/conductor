@@ -104,7 +104,15 @@ export type Forge = {
   merges: { pr: number; body: unknown }[]
   /** Every request, as `METHOD url`. */
   asked: string[]
+  /** Other repositories pretend GitHub has, by lower-case `owner/name`: each with its own pulls, checks and base branch. */
+  others: Record<string, Repo>
 }
+
+/** One repository of the pretend GitHub: what a pull request, a commit and the base branch's head are in it. */
+export type Repo = Pick<Forge, 'pulls' | 'checks' | 'statuses' | 'totals' | 'main' | 'movesTo' | 'onMerge' | 'merges'>
+
+/** A repository of the pretend GitHub other than the test's own: its base branch holds `main`, its checks are green. */
+export const repoOf = (main: string): Repo => ({ pulls: {}, checks: { [main]: ci('success') }, statuses: {}, totals: {}, main, onMerge: 'merge', merges: [] })
 
 /** The key pretend Linear takes, and that a test asserts is written nowhere. */
 export const LINEAR_TOKEN = 'linear-key-for-tests'
@@ -319,6 +327,7 @@ export function world(on: On, files: Files, repo: { root: string } | null = { ro
       onMerge: 'merge',
       merges: [],
       asked: [],
+      others: {},
     },
   }
   on('env.get', (_$, e) => ({
@@ -411,15 +420,18 @@ export function world(on: On, files: Files, repo: { root: string } | null = { ro
     const html = state.htmlHttp?.(e.url, e.init)
     if (html) return { value: { status: html.status, ok: html.status >= 200 && html.status < 300, headers: {}, text: JSON.stringify(html.json) } }
     if (e.url === LINEAR_URL) return linearAnswer(state.linear, e.init)
-    const { forge } = state
+    const { forge: all } = state
     const method = e.init?.method ?? 'GET'
-    forge.asked.push(`${method} ${e.url}`)
+    all.asked.push(`${method} ${e.url}`)
     const answer = (status: number, text: string) => ({ value: { status, ok: status >= 200 && status < 300, headers: {}, text } })
     const json = (status: number, body: unknown) => answer(status, JSON.stringify(body))
-    if (forge.isDown) return { deny: 'getaddrinfo ENOTFOUND api.github.com' }
-    if (!e.url.startsWith(API)) return json(404, { message: 'Not Found' })
-    if (e.init?.headers?.Authorization !== `Bearer ${forge.accepts}`) return json(401, { message: 'Bad credentials' })
-    const path = e.url.slice(API.length)
+    if (all.isDown) return { deny: 'getaddrinfo ENOTFOUND api.github.com' }
+    const named = /^https:\/\/api\.github\.com\/repos\/([^/]+\/[^/?]+)/.exec(e.url)
+    if (named === null) return json(404, { message: 'Not Found' })
+    const forge = named[1] === REPO ? all : all.others[(named[1] ?? '').toLowerCase()]
+    if (forge === undefined) return json(404, { message: 'Not Found' })
+    if (e.init?.headers?.Authorization !== `Bearer ${all.accepts}`) return json(401, { message: 'Bad credentials' })
+    const path = e.url.slice(`https://api.github.com/repos/${named[1]}`.length)
     const pulled = /^\/pulls\/(\d+)(\/merge)?$/.exec(path)
     if (pulled !== null) {
       const number = Number(pulled[1])
@@ -437,7 +449,7 @@ export function world(on: On, files: Files, repo: { root: string } | null = { ro
       if (body.sha !== found.head.sha) return json(409, { message: 'Head branch was modified. Review and try the merge again.' })
       Object.assign(found, { state: 'closed', merged: true, merge_commit_sha: mergeCommit(number) })
       forge.main = mergeCommit(number)
-      if (forge.onMerge === 'merge and go down') forge.isDown = true
+      if (forge.onMerge === 'merge and go down') all.isDown = true
 
       return json(200, { sha: mergeCommit(number), merged: true, message: 'Pull Request successfully merged' })
     }
