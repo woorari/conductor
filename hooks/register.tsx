@@ -3374,22 +3374,6 @@ export const register: Register = (on, options) => {
     if (takenFrom !== undefined) {
       return { deny: `conductor: ${takenFrom} was taken back from you by the orchestrator, and another worker may have it now. Stop: change nothing more, and end your turn.` }
     }
-    // In a run nothing reaches the base branch by hand: not a worker's command, and not the orchestrator's either.
-    if (call.tool === 'Bash' && typeof call.command === 'string') {
-      const base = await runBase($)
-      const what = byHand(call.command, base)
-      const isBound = what !== undefined && (await boundLedger($).catch(() => undefined)) !== undefined
-      // A worker never merges, anywhere. The orchestrator's own merge is refused where the board merges: in a
-      // repository that is not on GitHub it merges nothing, so there this is the repository's path, not a way round.
-      if (what !== undefined && isBound && (call.agentId !== undefined || (await isAtForge($)))) {
-        return {
-          deny:
-            call.agentId === undefined
-              ? `conductor: this command ${what} by hand. In a run a pull request reaches ${base} through ${TOOL_MERGE}, which merges pinned to the graded head, one at a time. ${TOOL_CHECK} says what stands in the way. /board none lets go of the run.`
-              : `conductor: this command ${what}. A worker never merges and never pushes to ${base}: set your task to review with its pull request and hand back. Merging is the orchestrator's.`,
-        }
-      }
-    }
     // While a folder home's run has no workspace picked, nothing is written by hand: no lore write, no push to the base.
     if (call.tool === 'Bash' && typeof call.command === 'string' && (await isFolderHome($))) {
       const openPath = await boundLedger($).catch(() => undefined)
